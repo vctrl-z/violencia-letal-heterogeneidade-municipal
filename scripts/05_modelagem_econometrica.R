@@ -1,6 +1,17 @@
 # ============================================================
 # Modelagem econométrica
+#
+# Entradas: dados/processados/01_painel_modelo_ne_2013_2023.csv
+# Saídas:
+# - outputs/tables/tabela_1_composicao_modelos.html
+# - outputs/tables/tabela_4_modelos_dummies_porte.html
+# - outputs/tables/tabela_5_modelos_faixas_populacionais.html
+#
+# Todos os modelos: MQO com efeitos fixos de UF e ano e erros-padrão
+# clusterizados por município (pacote fixest).
 # ============================================================
+
+source("scripts/00_configuracao.R")
 
 library(dplyr)
 library(readr)
@@ -8,7 +19,7 @@ library(fixest)
 library(modelsummary)
 
 painel_modelo <- read_csv(
-  "02_dados_tratados/01_painel_modelo_ne_2013_2023.csv",
+  file.path(DIR_PROCESSADOS, "01_painel_modelo_ne_2013_2023.csv"),
   col_types = cols(
     id_municipio = col_character(),
     municipio = col_character(),
@@ -16,22 +27,11 @@ painel_modelo <- read_csv(
   )
 )
 
-# Variáveis utilizadas nos modelos ####
-variaveis_modelo <- c(
-  "mortes_100milhab",
-  "log_pib_real_pc",
-  "tx_emprego_formal",
-  "tx_pop_caduni",
-  "jovens_15_24",
-  "reprv_tx_em",
-  "aband_tx_em"
-)
-
 # Base efetivamente utilizada nos modelos ####
 base_modelos <- painel_modelo %>%
   filter(
     if_all(
-      all_of(variaveis_modelo),
+      all_of(VARIAVEIS_MODELO),
       ~ !is.na(.)
     )
   )
@@ -44,29 +44,10 @@ base_modelos %>%
     ano_max = max(ano, na.rm = TRUE)
   )
 
-# Criando filtros populacionais & dummies ####
-faixa_pop_2013 <- painel_modelo %>%
-  filter(ano == 2013) %>%
-  distinct(id_municipio, .keep_all = TRUE) %>%
-  transmute(
-    id_municipio,
-    pop_2013 = pop_estimada,
-    
-    dummy_cidade_media = as.integer(pop_2013 >= 100000 & pop_2013 < 300000),
-    dummy_cidade_grande = as.integer(pop_2013 >= 300000),
-    
-    faixa_pop = case_when(
-      pop_2013 < 50000 ~ "ate_50k",
-      pop_2013 >= 50000 & pop_2013 < 100000 ~ "50_100k",
-      pop_2013 >= 100000 & pop_2013 < 300000 ~ "100_300k",
-      pop_2013 >= 300000 ~ "300mil_mais",
-      TRUE ~ NA_character_
-    )
-  )
-
+# Porte populacional (2013) e dummies ####
 base_modelos <- base_modelos %>%
   left_join(
-    faixa_pop_2013,
+    classificar_porte(painel_modelo),
     by = "id_municipio"
   )
 
@@ -82,11 +63,11 @@ base_modelos %>%
 
 
 # Experiência 1: modelo geral e modelo com dummies de porte populacional ####
-variaveis_base <- mortes_100milhab ~ 
-  log_pib_real_pc + 
-  tx_emprego_formal + 
+variaveis_base <- mortes_100milhab ~
+  log_pib_real_pc +
+  tx_emprego_formal +
   tx_pop_caduni +
-  reprv_tx_em + 
+  reprv_tx_em +
   aband_tx_em +
   jovens_15_24 |
   sigla_uf + ano
@@ -98,7 +79,7 @@ mod1_geral <- feols(
 )
 
 mod1_dummies_portepop <- feols(
-  mortes_100milhab ~ 
+  mortes_100milhab ~
     log_pib_real_pc +
     tx_emprego_formal +
     tx_pop_caduni +
@@ -138,56 +119,135 @@ mod2_300mais <- feols(
   vcov = ~id_municipio
 )
 
-# Exportando os resultados ####
+
+# Tabela I: Composição dos modelos estimados ####
+amostra_modelo <- function(dados) {
+  tibble::tibble(
+    municipios = n_distinct(dados$id_municipio),
+    observacoes = nrow(dados)
+  )
+}
+
+composicao_modelos <- bind_rows(
+  tibble::tibble(Modelo = "(1)", Especificação = "Geral") %>%
+    bind_cols(amostra_modelo(base_modelos)),
+  tibble::tibble(Modelo = "(2)", Especificação = "Dummies de porte populacional") %>%
+    bind_cols(amostra_modelo(base_modelos)),
+  tibble::tibble(
+    Modelo = c("(3a)", "(3b)", "(3c)", "(3d)"),
+    Especificação = NIVEIS_FAIXA_POP
+  ) %>%
+    bind_cols(
+      bind_rows(lapply(
+        names(NIVEIS_FAIXA_POP),
+        function(faixa) amostra_modelo(filter(base_modelos, faixa_pop == faixa))
+      ))
+    )
+)
+
+tabela_composicao <- composicao_modelos %>%
+  gt() %>%
+  cols_label(
+    municipios = "Municípios (n)",
+    observacoes = "Observações (N)"
+  ) %>%
+  fmt_number(
+    columns = c(municipios, observacoes),
+    decimals = 0,
+    sep_mark = "."
+  ) %>%
+  cols_align(align = "center", columns = c(Modelo, municipios, observacoes)) %>%
+  tab_row_group(label = "Estimações por faixa populacional", rows = 3:6) %>%
+  tab_row_group(label = "Amostra completa", rows = 1:2) %>%
+  tabela_padrao(
+    titulo = "Tabela I – Composição dos modelos estimados",
+    subtitulo = "Porte populacional definido com base na população municipal de 2013",
+    notas = "Categoria de referência das dummies do Modelo (2): municípios com menos de 100 mil habitantes."
+  )
+
+salvar_tabela(tabela_composicao, "tabela_1_composicao_modelos.html")
+
+
+# Tabelas de regressão: padrão comum ####
 coef_map_modelos <- c(
-  "log_pib_real_pc" = "Log do PIB real per capita",
-  "tx_emprego_formal" = "Emprego formal (%)",
-  "tx_pop_caduni" = "População no CadÚnico (%)",
-  "reprv_tx_em" = "Reprovação no ensino médio (%)",
-  "aband_tx_em" = "Abandono no ensino médio (%)",
-  "jovens_15_24" = "Jovens de 15 a 24 anos (%)",
-  "dummy_cidade_media" = "Cidade média",
-  "dummy_cidade_grande" = "Cidade grande"
+  "log_pib_real_pc"     = "Renda",
+  "tx_emprego_formal"   = "Emprego formal",
+  "tx_pop_caduni"       = "Proteção social",
+  "reprv_tx_em"         = "Reprovação EM",
+  "aband_tx_em"         = "Abandono EM",
+  "jovens_15_24"        = "Composição demográfica",
+  "dummy_cidade_media"  = "Cidade média (dummy)",
+  "dummy_cidade_grande" = "Cidade grande (dummy)"
 )
 
-modelsummary(
+gof_map_modelos <- list(
+  list(raw = "nobs",      clean = "Observações", fmt = function(x) formatar_br(x, 0)),
+  list(raw = "r.squared", clean = "R²",          fmt = formatar_br),
+  list(raw = "r2.within", clean = "Within R²",   fmt = formatar_br)
+)
+
+notas_regressao <- c(
+  "Todos os modelos incluem efeitos fixos de UF e ano.",
+  "Erros-padrão robustos clusterizados por município entre parênteses.",
+  "*** significante a 1%; ** significante a 5%; * significante a 10%."
+)
+
+tabela_regressao <- function(modelos, titulo, subtitulo, notas_extras = NULL) {
+  tabela <- modelsummary(
+    modelos,
+    output = "gt",
+    stars = c("*" = 0.10, "**" = 0.05, "***" = 0.01),
+    statistic = "({std.error})",
+    fmt = formatar_br,
+    coef_map = coef_map_modelos,
+    gof_map = gof_map_modelos,
+    notes = NULL
+  ) %>%
+    # remove a legenda automática de estrelas (em inglês); ela é substituída
+    # pela nota em português definida em notas_regressao
+    rm_source_notes()
+
+  # linha separando os coeficientes das estatísticas de ajuste
+  linha_observacoes <- which(tabela[["_data"]][[1]] == "Observações")
+
+  tabela %>%
+    tabela_padrao(
+      titulo = titulo,
+      subtitulo = subtitulo,
+      notas = c(notas_regressao, notas_extras)
+    ) %>%
+    tab_options(table_body.hlines.style = "none") %>%
+    tab_style(
+      style = cell_borders(sides = "top", color = "#1f2937", weight = px(1)),
+      locations = cells_body(rows = linha_observacoes)
+    )
+}
+
+# Tabela IV: Modelos (1) e (2) ####
+tabela_dummies <- tabela_regressao(
   list(
-    "Modelo geral" = mod1_geral,
-    "Com dummies de porte" = mod1_dummies_portepop
+    "(1) Geral" = mod1_geral,
+    "(2) Com dummies de porte" = mod1_dummies_portepop
   ),
-  stars = c("*" = 0.10, "**" = 0.05, "***" = 0.01),
-  statistic = "std.error",
-  fmt = 3,
-  coef_map = coef_map_modelos,
-  gof_omit = "IC|Log|RMSE",
-  notes = c(
-    "Variável dependente: taxa de homicídios por 100 mil habitantes.",
-    "Todos os modelos incluem efeitos fixos de UF e ano.",
-    "Erros-padrão clusterizados por município entre parênteses.",
-    "Categoria de referência das dummies: municípios com menos de 100 mil habitantes em 2013."
-  ),
-  output = "04_resultados/tabela_1_dummies_porte.html"
+  titulo = "Tabela IV – Estimações com variáveis dummy de porte populacional",
+  subtitulo = "Variável dependente: taxa de homicídios por 100 mil habitantes",
+  notas_extras = "Categoria de referência das dummies: municípios com menos de 100 mil habitantes em 2013."
 )
 
+salvar_tabela(tabela_dummies, "tabela_4_modelos_dummies_porte.html")
 
-modelsummary(
+# Tabela V: Modelo (1) e estimações por faixa populacional ####
+tabela_faixas <- tabela_regressao(
   list(
-    "Geral" = mod1_geral,
-    "Até 50 mil" = mod2_ate_50k,
-    "50 a 100 mil" = mod2_50_100k,
-    "100 a 300 mil" = mod2_100_300k,
-    "300 mil ou mais" = mod2_300mais
+    "(1) Geral" = mod1_geral,
+    "(3a) Até 50 mil" = mod2_ate_50k,
+    "(3b) 50 a 100 mil" = mod2_50_100k,
+    "(3c) 100 a 300 mil" = mod2_100_300k,
+    "(3d) 300 mil ou mais" = mod2_300mais
   ),
-  stars = c("*" = 0.10, "**" = 0.05, "***" = 0.01),
-  statistic = "std.error",
-  fmt = 3,
-  coef_map = coef_map_modelos,
-  gof_omit = "IC|Log|RMSE",
-  notes = c(
-    "Variável dependente: taxa de homicídios por 100 mil habitantes.",
-    "Todos os modelos incluem efeitos fixos de UF e ano.",
-    "Erros-padrão clusterizados por município entre parênteses.",
-    "As faixas populacionais foram definidas com base na população municipal de 2013."
-  ),
-  output = "04_resultados/tabela_2_faixas_cluster_municipio.html"
+  titulo = "Tabela V – Estimações por estrato de faixas populacionais",
+  subtitulo = "Variável dependente: taxa de homicídios por 100 mil habitantes",
+  notas_extras = "Faixas definidas com base na população municipal de 2013."
 )
+
+salvar_tabela(tabela_faixas, "tabela_5_modelos_faixas_populacionais.html")

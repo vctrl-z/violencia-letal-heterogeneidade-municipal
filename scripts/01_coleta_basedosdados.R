@@ -6,19 +6,33 @@
 # - IBGE: população municipal
 # - MS: População por faixa etária
 #
-# Recorte temporal: 2013 a 2023
+# Recorte temporal: definido em 00_configuracao.R (2013 a 2023)
 # Recorte espacial: municípios da Região Nordeste
 # Observação: as coletas foram realizadas sem o município de Fernando de Noronha.
 #
 # Painel esperado:
 # 19.723 observações = 1.793 municípios x 11 anos
+#
+# Requisito: um projeto no Google Cloud para faturamento das consultas
+# no BigQuery. Informe o ID do seu projeto na variável de ambiente
+# BASEDOSDADOS_BILLING_ID (por exemplo, no arquivo .Renviron).
+# Os arquivos resultantes já estão em dados/brutos, então este script
+# só precisa ser executado para refazer a coleta.
 # ============================================================
+
+source("scripts/00_configuracao.R")
 
 library(basedosdados)
 library(dplyr)
 library(readr)
 
-set_billing_id("projetotcc-497020")
+set_billing_id(Sys.getenv("BASEDOSDADOS_BILLING_ID"))
+
+# Executa a consulta substituindo {filtro_anos} pelo período de análise
+consultar_periodo <- function(query) {
+  filtro_anos <- paste("ano BETWEEN", ANO_INICIAL, "AND", ANO_FINAL)
+  read_sql(sub("{filtro_anos}", filtro_anos, query, fixed = TRUE))
+}
 
 # Vínculos ativos: RAIS ####
 query_rais_ne <- "
@@ -28,7 +42,7 @@ SELECT
   sigla_uf,
   COUNT(*) AS emprego_formal
 FROM `basedosdados.br_me_rais.microdados_vinculos`
-WHERE ano BETWEEN 2013 AND 2023
+WHERE {filtro_anos}
   AND sigla_uf IN ('MA', 'PI', 'CE', 'RN', 'PB', 'PE', 'AL', 'SE', 'BA')
   AND id_municipio != '2605459'
   AND vinculo_ativo_3112 = '1'
@@ -36,10 +50,10 @@ WHERE ano BETWEEN 2013 AND 2023
 GROUP BY ano, id_municipio, sigla_uf
 ORDER BY id_municipio, ano
 "
-rais_ne_13_23 <- read_sql(query_rais_ne)
+rais_ne <- consultar_periodo(query_rais_ne)
 
 # Check-up inicial da extração
-rais_ne_13_23 %>%
+rais_ne %>%
   summarise(
     n_linhas = n(),
     n_municipios = n_distinct(id_municipio),
@@ -50,7 +64,7 @@ rais_ne_13_23 %>%
     na_emprego = sum(is.na(emprego_formal))
   )
 
-rais_ne_13_23 %>%
+rais_ne %>%
   count(ano) %>%
   arrange(ano)
 
@@ -62,8 +76,8 @@ rais_ne_13_23 %>%
 
 # Salvar em .CSV
 write_csv(
-  rais_ne_13_23,
-  "01_dados_brutos/pop_ocupada_RAIS.csv"
+  rais_ne,
+  file.path(DIR_BRUTOS, "pop_ocupada_RAIS.csv")
 )
 
 
@@ -75,15 +89,15 @@ SELECT
   id_municipio,
   populacao AS pop_estimada
 FROM `basedosdados.br_ibge_populacao.municipio`
-WHERE ano BETWEEN 2013 AND 2023
+WHERE {filtro_anos}
   AND sigla_uf IN ('MA', 'PI', 'CE', 'RN', 'PB', 'PE', 'AL', 'SE', 'BA')
   AND id_municipio != '2605459'
 ORDER BY id_municipio, ano
 "
-pop_ibge_ne_13_23 <- read_sql(query_pop_ibge_ne)
+pop_ibge_ne <- consultar_periodo(query_pop_ibge_ne)
 
 # Check-up inicial da extração
-pop_ibge_ne_13_23 %>%
+pop_ibge_ne %>%
   summarise(
     n_linhas = n(),
     n_municipios = n_distinct(id_municipio),
@@ -93,7 +107,7 @@ pop_ibge_ne_13_23 %>%
     pop_max = max(pop_estimada, na.rm = TRUE),
     na_pop = sum(is.na(pop_estimada))
   )
-pop_ibge_ne_13_23 %>%
+pop_ibge_ne %>%
   count(ano) %>%
   arrange(ano)
 # Sem NA's em pop_estimada
@@ -101,8 +115,8 @@ pop_ibge_ne_13_23 %>%
 
 # Salvar em CSV
 write_csv(
-  pop_ibge_ne_13_23,
-  "01_dados_brutos/pop_estimada_IBGE.csv"
+  pop_ibge_ne,
+  file.path(DIR_BRUTOS, "pop_estimada_IBGE.csv")
 )
 
 
@@ -122,16 +136,16 @@ SELECT
   ) AS pop_15_24
 
 FROM `basedosdados.br_ms_populacao.municipio`
-WHERE ano BETWEEN 2013 AND 2023
+WHERE {filtro_anos}
   AND SUBSTR(id_municipio, 1, 2) IN ('21', '22', '23', '24', '25', '26', '27', '28', '29')
   AND id_municipio != '2605459'
 GROUP BY ano, id_municipio
 ORDER BY id_municipio, ano
 "
-pop_ms_ne_13_23 <- read_sql(query_pop_ms_ne)
+pop_ms_ne <- consultar_periodo(query_pop_ms_ne)
 
 # Check-up inicial da extração
-pop_ms_ne_13_23 %>%
+pop_ms_ne %>%
   summarise(
     n_linhas = n(),
     n_municipios = n_distinct(id_municipio),
@@ -144,13 +158,13 @@ pop_ms_ne_13_23 %>%
     na_pop_total = sum(is.na(pop_total_ms)),
     na_pop_15_24 = sum(is.na(pop_15_24))
   )
-pop_ms_ne_13_23 %>%
+pop_ms_ne %>%
   count(ano) %>%
   arrange(ano)
 # Sem NA em pop_total_ms e pop_15_24
 
 
 write_csv(
-  pop_ms_ne_13_23,
-  "01_dados_brutos/pop_estimada_idade_MS.csv"
+  pop_ms_ne,
+  file.path(DIR_BRUTOS, "pop_estimada_idade_MS.csv")
 )

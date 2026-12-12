@@ -1,6 +1,11 @@
 # ============================================================
 # Montagem do painel final
+#
+# Entradas: bases tratadas em dados/processados
+# Saídas:   painel completo, painel do modelo e relatório de valores ausentes
 # ============================================================
+
+source("scripts/00_configuracao.R")
 
 library(dplyr)
 library(readr)
@@ -9,7 +14,7 @@ library(tidyr)
 
 # Importando as bases tratadas ####
 ids_municipios_modelo <- read_csv(
-  "02_dados_tratados/ids_municipios_modelo.csv",
+  file.path(DIR_PROCESSADOS, "00_ids_municipios_modelo.csv"),
   col_types = cols(
     id_municipio = col_character(),
     municipio = col_character(),
@@ -19,43 +24,43 @@ ids_municipios_modelo <- read_csv(
 
 
 homicidios_ne <- read_csv(
-  "02_dados_tratados/homicidios_ne_2013_2023_tratado.csv",
+  file.path(DIR_PROCESSADOS, "homicidios_ne_2013_2023_tratado.csv"),
   col_types = cols(id_municipio = col_character())
 )
 pop_ibge_ne <- read_csv(
-  "02_dados_tratados/pop_ibge_ne_2013_2023_tratado.csv",
+  file.path(DIR_PROCESSADOS, "pop_ibge_ne_2013_2023_tratado.csv"),
   col_types = cols(
     id_municipio = col_character(),
     id_municipio_7 = col_character()
   )
 )
 pop_ms_ne <- read_csv(
-  "02_dados_tratados/pop_ms_idade_ne_2013_2023_tratado.csv",
+  file.path(DIR_PROCESSADOS, "pop_ms_idade_ne_2013_2023_tratado.csv"),
   col_types = cols(
     id_municipio = col_character(),
     id_municipio_7 = col_character()
   )
 )
 rais_ne <- read_csv(
-  "02_dados_tratados/rais_ne_2013_2023_tratado.csv",
+  file.path(DIR_PROCESSADOS, "rais_ne_2013_2023_tratado.csv"),
   col_types = cols(
     id_municipio = col_character(),
     id_municipio_7 = col_character()
   )
 )
 educacao_ne <- read_csv(
-  "02_dados_tratados/educacao_ne_2013_2023_tratado.csv",
+  file.path(DIR_PROCESSADOS, "educacao_ne_2013_2023_tratado.csv"),
   col_types = cols(id_municipio = col_character())
 )
 pib_ne <- read_csv(
-  "02_dados_tratados/pib_ne_2013_2023_tratado.csv",
+  file.path(DIR_PROCESSADOS, "pib_ne_2013_2023_tratado.csv"),
   col_types = cols(
     id_municipio = col_character(),
     id_municipio_7 = col_character()
   )
 )
 cad_total_ne <- read_csv(
-  "02_dados_tratados/cadunico_total_ne_2013_2023_tratado.csv",
+  file.path(DIR_PROCESSADOS, "cadunico_total_ne_2013_2023_tratado.csv"),
   col_types = cols(id_municipio = col_character())
 )
 
@@ -63,7 +68,7 @@ cad_total_ne <- read_csv(
 # Incorporando as variáveis numa única estrutura base ####
 # Esqueleto município-ano
 estrutura_base <- ids_municipios_modelo %>%
-  crossing(ano = 2013:2023) %>%
+  crossing(ano = ANOS_ANALISE) %>%
   arrange(id_municipio, ano)
 
 # Criando o painel completo: estrutura com variáveis brutas + finais
@@ -262,21 +267,21 @@ observacoes_com_na_resumo <- observacoes_com_na %>%
 # Exportação dos painéis de dados ####
 write_csv(
   painel_modelo,
-  "02_dados_tratados/01_painel_modelo_ne_2013_2023.csv"
+  file.path(DIR_PROCESSADOS, "01_painel_modelo_ne_2013_2023.csv")
 )
 
 write_csv(
   painel_completo,
-  "02_dados_tratados/02_painel_completo_ne_2013_2023.csv"
+  file.path(DIR_PROCESSADOS, "02_painel_completo_ne_2013_2023.csv")
 )
 
 write_csv(
   observacoes_com_na,
-  "04_resultados/observacoes_com_na_painel_modelo.csv"
+  file.path(DIR_DIAGNOSTICOS, "observacoes_com_na_painel_modelo.csv")
 )
 write_csv(
   observacoes_com_na_resumo,
-  "04_resultados/observacoes_com_na_resumo_painel_modelo.csv"
+  file.path(DIR_DIAGNOSTICOS, "observacoes_com_na_resumo_painel_modelo.csv")
 )
 
 

@@ -1,17 +1,24 @@
 # ============================================================
 # Diagnósticos principais e estatísticas descritivas
+#
+# Entradas: dados/processados/01_painel_modelo_ne_2013_2023.csv
+# Saídas:
+# - outputs/tables/tabela_2_estatistica_descritiva.html
+# - outputs/tables/tabela_3_matriz_correlacao.html
+# - outputs/figures/grafico_1_evolucao_homicidios_porte.png
 # ============================================================
+
+source("scripts/00_configuracao.R")
 
 library(dplyr)
 library(readr)
-library(stargazer)
-library(corrplot)
-library(gt)
+library(tidyr)
 library(tibble)
+library(ggplot2)
 
 
 painel_modelo <- read_csv(
-  "02_dados_tratados/01_painel_modelo_ne_2013_2023.csv",
+  file.path(DIR_PROCESSADOS, "01_painel_modelo_ne_2013_2023.csv"),
   col_types = cols(
     id_municipio = col_character(),
     municipio = col_character(),
@@ -21,20 +28,10 @@ painel_modelo <- read_csv(
 
 
 # Base efetivamente utilizada nos modelos ####
-variaveis_modelo <- c(
-  "mortes_100milhab",
-  "log_pib_real_pc",
-  "tx_emprego_formal",
-  "tx_pop_caduni",
-  "jovens_15_24",
-  "reprv_tx_em",
-  "aband_tx_em"
-)
-
 base_modelos <- painel_modelo %>%
   filter(
     if_all(
-      all_of(variaveis_modelo),
+      all_of(VARIAVEIS_MODELO),
       ~ !is.na(.)
     )
   )
@@ -76,96 +73,159 @@ resumo_obs_por_municipio <- painel_modelo %>%
 resumo_obs_por_municipio %>%
   filter(status != "mantido_completo")
 
-
-# Estatística descritiva ####
-df_estatistica_d <- base_modelos %>%
-  select(
-    mortes_100milhab,
-    log_pib_real_pc,
-    tx_emprego_formal,
-    tx_pop_caduni,
-    reprv_tx_em,
-    aband_tx_em,
-    jovens_15_24
-  ) %>%
-  as.data.frame()
-
-stargazer(
-  df_estatistica_d, 
-  type = "html",
-  out = "04_resultados/tabela_3_estatistica_descritiva.html",
-  title = "Estatística descritiva das variáveis analisadas: 2013 a 2023",
-  covariate.labels = c(
-    "Taxa de homicídios por 100 mil habitantes", 
-    "Log do PIB real per capita", 
-    "Emprego formal (%)",
-    "População no CadÚnico (%)", 
-    "Reprovação no ensino médio (%)", 
-    "Abandono no ensino médio (%)",
-    "Jovens de 15 a 24 anos (%)"
-  ),
-  summary = TRUE,
-  summary.stat = c("min", "p25", "median", "mean", "p75", "max", "sd"),
-  digits = 2,
-  decimal.mark = ",", 
-  digit.separator = "."
-)
-
-
-# Matriz de correlação de Pearson ####
-vars_correlacao <- c(
-  "log_pib_real_pc" = "Log PIB real pc",
-  "tx_emprego_formal" = "Emprego formal (%)",
-  "tx_pop_caduni" = "CadÚnico (%)",
-  "reprv_tx_em" = "Reprovação EM (%)",
-  "aband_tx_em" = "Abandono EM (%)",
-  "jovens_15_24" = "Jovens 15-24 (%)"
-)
-
-matriz_correlacao <- base_modelos %>%
-  select(all_of(names(vars_correlacao))) %>%
-  cor(
-    use = "complete.obs",
-    method = "pearson"
+# Amostra final: 1.790 municípios e 19.669 observações
+base_modelos %>%
+  summarise(
+    n_obs = n(),
+    n_municipios = n_distinct(id_municipio)
   )
 
-rownames(matriz_correlacao) <- unname(vars_correlacao)
-colnames(matriz_correlacao) <- unname(vars_correlacao)
 
-matriz_correlacao_lower <- matriz_correlacao
-matriz_correlacao_lower[upper.tri(matriz_correlacao_lower)] <- NA
-
-# Transformando em tabela
-tabela_correlacao <- matriz_correlacao_lower %>%
-  as.data.frame() %>%
-  rownames_to_column("Variável")
-
-# Exportando em HTML
-tabela_correlacao %>%
-  gt() %>%
-  tab_header(
-    title = "Matriz de correlação de Pearson das variáveis explicativas"
+# Tabela II: Estatística descritiva ####
+estatistica_descritiva <- base_modelos %>%
+  select(all_of(VARIAVEIS_MODELO)) %>%
+  pivot_longer(everything(), names_to = "variavel", values_to = "valor") %>%
+  group_by(variavel) %>%
+  summarise(
+    Mínimo = min(valor),
+    Q1 = quantile(valor, 0.25),
+    Mediana = median(valor),
+    Média = mean(valor),
+    Q3 = quantile(valor, 0.75),
+    Máximo = max(valor),
+    `Desvio-padrão` = sd(valor),
+    .groups = "drop"
   ) %>%
+  mutate(
+    variavel = factor(variavel, levels = VARIAVEIS_MODELO),
+    Variável = ROTULOS_VARIAVEIS[as.character(variavel)]
+  ) %>%
+  arrange(variavel) %>%
+  select(Variável, Mínimo:`Desvio-padrão`)
+
+tabela_descritiva <- estatistica_descritiva %>%
+  gt() %>%
+  fmt_number(
+    columns = -Variável,
+    decimals = 2,
+    dec_mark = ",",
+    sep_mark = "."
+  ) %>%
+  cols_align(align = "center", columns = -Variável) %>%
+  tabela_padrao(
+    titulo = "Tabela II – Estatística descritiva das variáveis analisadas",
+    subtitulo = paste0(
+      "Municípios do Nordeste, ", ANO_INICIAL, " a ", ANO_FINAL,
+      " (", formatar_br(nrow(base_modelos), 0), " observações município-ano)"
+    ),
+    notas = "Q1 e Q3 correspondem ao primeiro e ao terceiro quartis."
+  )
+
+salvar_tabela(tabela_descritiva, "tabela_2_estatistica_descritiva.html")
+
+
+# Tabela III: Matriz de correlação de Pearson ####
+regressores <- setdiff(VARIAVEIS_MODELO, "mortes_100milhab")
+
+matriz_correlacao <- base_modelos %>%
+  select(all_of(regressores)) %>%
+  cor(method = "pearson")
+
+rotulos_curtos <- c(
+  "log_pib_real_pc"   = "Renda",
+  "tx_emprego_formal" = "Emprego formal",
+  "tx_pop_caduni"     = "Proteção social",
+  "reprv_tx_em"       = "Reprovação EM",
+  "aband_tx_em"       = "Abandono EM",
+  "jovens_15_24"      = "Composição demográfica"
+)
+
+rownames(matriz_correlacao) <- rotulos_curtos[regressores]
+colnames(matriz_correlacao) <- rotulos_curtos[regressores]
+matriz_correlacao[upper.tri(matriz_correlacao)] <- NA
+
+tabela_correlacao <- matriz_correlacao %>%
+  as.data.frame() %>%
+  rownames_to_column("Variável") %>%
+  gt() %>%
   fmt_number(
     columns = -Variável,
     decimals = 3,
     dec_mark = ",",
     sep_mark = "."
   ) %>%
-  sub_missing(
-    columns = everything(),
-    missing_text = ""
-  ) %>%
-  cols_align(
-    align = "center",
-    columns = -Variável
-  ) %>%
-  cols_align(
-    align = "left",
-    columns = Variável
-  ) %>%
-  gtsave(
-    filename = "04_resultados/tabela_4_matriz_correlacao_pearson.html"
+  sub_missing(columns = everything(), missing_text = "") %>%
+  cols_align(align = "center", columns = -Variável) %>%
+  tabela_padrao(
+    titulo = "Tabela III – Matriz de correlação entre os regressores",
+    subtitulo = "Coeficientes de correlação de Pearson",
+    notas = paste(
+      "Renda: log do PIB real per capita; Proteção social: % da população no CadÚnico;",
+      "EM: ensino médio; Composição demográfica: % de jovens de 15 a 24 anos."
+    )
   )
 
+salvar_tabela(tabela_correlacao, "tabela_3_matriz_correlacao.html")
 
+
+# Gráfico I: Evolução da taxa média de homicídios por porte populacional ####
+evolucao_porte <- painel_modelo %>%
+  left_join(classificar_porte(painel_modelo), by = "id_municipio") %>%
+  group_by(ano, faixa_pop) %>%
+  summarise(
+    taxa_media = mean(mortes_100milhab, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    faixa_pop = factor(
+      NIVEIS_FAIXA_POP[faixa_pop],
+      levels = NIVEIS_FAIXA_POP
+    )
+  )
+
+grafico_evolucao <- ggplot(
+  evolucao_porte,
+  aes(x = ano, y = taxa_media, color = faixa_pop)
+) +
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = ANOS_ANALISE) +
+  scale_y_continuous(
+    labels = function(x) formatar_br(x, 0),
+    limits = c(0, NA),
+    expand = expansion(mult = c(0, 0.05))
+  ) +
+  scale_color_manual(
+    values = c("#9ca3af", "#60a5fa", "#dc2626", "#1e3a8a")
+  ) +
+  labs(
+    title = "Evolução da taxa média de homicídios por porte populacional",
+    subtitle = paste0(
+      "Municípios do Nordeste brasileiro, ", ANO_INICIAL, "–", ANO_FINAL,
+      " (homicídios por 100 mil habitantes)"
+    ),
+    x = NULL,
+    y = NULL,
+    color = "Porte em 2013",
+    caption = "Fonte: Elaboração própria, com base em dados do SIM/DataSUS e IBGE."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.title.position = "plot",
+    plot.caption = element_text(color = "#6b7280", hjust = 0),
+    plot.caption.position = "plot",
+    legend.position = "top",
+    legend.justification = "left",
+    panel.grid.minor = element_blank(),
+    panel.grid.major.x = element_blank()
+  )
+
+ggsave(
+  file.path(DIR_FIGURAS, "grafico_1_evolucao_homicidios_porte.png"),
+  grafico_evolucao,
+  width = 9,
+  height = 5.5,
+  dpi = 200,
+  bg = "white"
+)

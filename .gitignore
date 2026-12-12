@@ -1,0 +1,17 @@
+# Sistema
+.DS_Store
+
+# R / RStudio
+.Rhistory
+.Rapp.history
+.RData
+.Rproj.user/
+.Renviron
+
+# Arquivos temporários
+*~
+~$*
+
+# Planilhas do INEP (~210 MB): baixadas por scripts/01b_download_inep.R
+dados/brutos/inep_educacao/*.xlsx
+dados/brutos/inep_educacao/*.xls

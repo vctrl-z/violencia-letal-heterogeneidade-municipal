@@ -1,6 +1,18 @@
 # ============================================================
 # Tratamento das bases brutas do TCC
+#
+# Entradas: dados/brutos e dados/intermediarios
+#           (as planilhas do INEP são baixadas por 01b_download_inep.R)
+# Saídas:   dados/processados (uma base tratada por fonte)
+#
+# Os arquivos estaduais do DataSUS e as planilhas anuais do INEP são
+# consolidados aqui, a partir dos arquivos originais.
+#
+# Todas as bases são recortadas para o período definido em
+# 00_configuracao.R e para os municípios presentes na base de homicídios.
 # ============================================================
+
+source("scripts/00_configuracao.R")
 
 library(dplyr)
 library(readr)
@@ -10,39 +22,144 @@ library(stringr)
 library(tidyr)
 
 # Importação dos arquivos Excel: Deflator, PIB, Homicídios, Educação ####
+# Deflator do PIB [Ipeadata] ####
 deflator_raw <- read_excel(
-  "01_dados_brutos/fator_deflação_pib_IPEADATA.xlsx",
+  file.path(DIR_INTERMEDIARIOS, "fator_deflação_pib_IPEADATA.xlsx"),
   sheet = "Deflator"
 ) %>%
   clean_names()
 
 
-homicidios_raw <- read_excel(
-  "01_dados_brutos/homicidios_ne_DATASUS.xlsx",
-  sheet = "REGIÃO NORDESTE"
+# Homicídios: um arquivo por estado, exportado do TabNet/DataSUS ####
+# Cada planilha traz título e notas acima e abaixo da tabela, e o código do
+# município vem junto com o nome ("270010 AGUA BRANCA").
+ler_tabnet <- function(arquivo) {
+  bruto <- read_excel(
+    arquivo,
+    col_names = FALSE,
+    col_types = "text",
+    .name_repair = "minimal"
+  )
+
+  linha_cabecalho <- which(apply(bruto, 1, function(linha) any(linha %in% "Município")))[1]
+  cabecalho <- as.character(unlist(bruto[linha_cabecalho, ]))
+  cabecalho[is.na(cabecalho)] <- paste0("vazio_", which(is.na(cabecalho)))
+
+  bruto[-(1:linha_cabecalho), ] %>%
+    setNames(cabecalho) %>%
+    filter(str_detect(Município, "^\\d{6} ")) %>%  # descarta totais e notas
+    transmute(
+      sigla_uf = Estado,
+      id_municipio = str_extract(Município, "^\\d{6}"),
+      municipio = str_squish(str_remove(Município, "^\\d{6}")),
+      across(matches("^\\d{4}$"))
+    ) %>%
+    pivot_longer(
+      cols = matches("^\\d{4}$"),
+      names_to = "ano",
+      values_to = "mortes"
+    ) %>%
+    mutate(
+      ano = as.integer(ano),
+      mortes = as.numeric(if_else(mortes == "-", "0", mortes))
+    )
+}
+
+arquivos_datasus <- list.files(
+  file.path(DIR_BRUTOS, "datasus_homicidios"),
+  pattern = "\\.xlsx$",
+  full.names = TRUE
+)
+
+homicidios_raw <- bind_rows(lapply(arquivos_datasus, ler_tabnet))
+
+
+# Educação: um arquivo por ano, com todos os municípios do Brasil [INEP] ####
+# Os arquivos são baixados por 01b_download_inep.R. O layout do cabeçalho
+# mudou ao longo dos anos, então as colunas de reprovação e abandono do
+# ensino médio são localizadas pelos rótulos, e não pela posição.
+ler_inep <- function(arquivo) {
+  bruto <- read_excel(
+    arquivo,
+    col_names = FALSE,
+    col_types = "text",
+    .name_repair = "minimal"
+  )
+
+  # Linhas 5 a 9: cabeçalho em vários níveis, com células mescladas
+  cabecalho <- as.matrix(bruto[5:9, ])
+  cabecalho[!is.na(cabecalho) & nchar(cabecalho) > 60] <- NA  # títulos longos
+  cabecalho <- t(apply(cabecalho, 1, function(linha) {
+    for (i in seq_along(linha)[-1]) if (is.na(linha[i])) linha[i] <- linha[i - 1]
+    linha
+  }))
+  rotulos <- apply(cabecalho, 2, function(x) paste(na.omit(x), collapse = " | "))
+
+  localizar <- function(taxa) {
+    which(
+      str_detect(rotulos, taxa) &
+        str_detect(rotulos, "Ensino Médio|Ens\\. Médio") &
+        str_detect(rotulos, "Total")
+    )[1]
+  }
+
+  dados <- bruto[-(1:9), ]
+
+  tibble(
+    ano = dados[[1]],
+    sigla_uf = dados[[3]],
+    codigo_do_municipio = dados[[4]],
+    nome_do_municipio = dados[[5]],
+    localizacao = dados[[6]],
+    rede = dados[[7]],
+    total_reprovacao_no_ens_medio = dados[[localizar("Reprovação")]],
+    total_abandono_no_ens_medio = dados[[localizar("Abandono")]]
+  ) %>%
+    filter(
+      str_detect(codigo_do_municipio, "^2\\d{6}$"),  # municípios do Nordeste
+      localizacao == "Total",
+      rede == "Total"
+    )
+}
+
+arquivos_inep <- list.files(
+  file.path(DIR_BRUTOS, "inep_educacao"),
+  pattern = "^tx_rend_municipios_\\d{4}\\.xlsx?$",
+  full.names = TRUE
+)
+
+if (length(arquivos_inep) == 0) {
+  stop("Arquivos do INEP não encontrados. Execute antes scripts/01b_download_inep.R.")
+}
+
+educacao_raw <- bind_rows(lapply(arquivos_inep, ler_inep))
+
+
+# A planilha do IBGE tem cabeçalho em várias linhas: os anos ficam na 4ª linha
+arquivo_pib <- file.path(DIR_BRUTOS, "pib_municipal_IBGE.xlsx")
+
+anos_pib <- read_excel(
+  arquivo_pib,
+  sheet = "Tabela",
+  range = cell_rows(4),
+  col_names = FALSE,
+  col_types = "text"
 ) %>%
-  clean_names()
-
-
-educacao_raw <- read_excel(
-  "01_dados_brutos/indicadores_educacionais_INEP.xlsx",
-  sheet = "Indicadores educacionais"
-) %>%
-  clean_names()
-
+  unlist() %>%
+  na.omit()
 
 pib_raw <- read_excel(
-  "01_dados_brutos/pib_municipal_IBGE.xlsx",
+  arquivo_pib,
   sheet = "Tabela",
   skip = 4,
-  col_names = c("id_municipio_7", "municipio_uf", paste0("x", 2012:2023))
+  col_names = c("id_municipio_7", "municipio_uf", paste0("x", anos_pib))
 ) %>%
   clean_names()
 
 
 # Importação dos arquivos CSV: População, CadÚnico, Emprego ####
 pop_ibge_raw <- read_csv(
-  "01_dados_brutos/pop_estimada_IBGE.csv",
+  file.path(DIR_BRUTOS, "pop_estimada_IBGE.csv"),
   show_col_types = FALSE,
   col_types = cols(
     id_municipio = col_character()
@@ -52,7 +169,7 @@ pop_ibge_raw <- read_csv(
 
 
 pop_ms_raw <- read_csv(
-  "01_dados_brutos/pop_estimada_idade_MS.csv",
+  file.path(DIR_BRUTOS, "pop_estimada_idade_MS.csv"),
   show_col_types = FALSE,
   col_types = cols(
     id_municipio = col_character()
@@ -62,7 +179,7 @@ pop_ms_raw <- read_csv(
 
 
 cad_total_raw <- read_csv(
-  "01_dados_brutos/pop_cad_unico_total_MDS.csv",
+  file.path(DIR_BRUTOS, "pop_cad_unico_total_MDS.csv"),
   locale = locale(encoding = "Latin1"),
   show_col_types = FALSE,
   col_types = cols(.default = col_character())
@@ -71,7 +188,7 @@ cad_total_raw <- read_csv(
 
 
 rais_raw <- read_csv(
-  "01_dados_brutos/pop_ocupada_RAIS.csv",
+  file.path(DIR_BRUTOS, "pop_ocupada_RAIS.csv"),
   show_col_types = FALSE,
   col_types = cols(
     id_municipio = col_character(),
@@ -91,22 +208,45 @@ tabela_ufs <- tibble(
 )
 
 
+# Padronização dos nomes de municípios (maiúsculas, sem acentos), como no DataSUS
+padronizar_nome <- function(x) {
+  x %>%
+    stringi::stri_trans_general("Latin-ASCII") %>%
+    str_replace_all("'", " ") %>%
+    str_to_upper() %>%
+    str_squish()
+}
+
+# O TabNet omite municípios sem nenhum óbito no período. O universo de
+# municípios vem da população do IBGE (1.793 municípios, sem Fernando de
+# Noronha) e os municípios ausentes recebem zero homicídios.
+municipios_ne <- pop_ibge_raw %>%
+  transmute(id_municipio = substr(as.character(id_municipio), 1, 6)) %>%
+  distinct()
+
+nomes_inep <- educacao_raw %>%
+  transmute(
+    id_municipio = substr(codigo_do_municipio, 1, 6),
+    municipio_inep = padronizar_nome(nome_do_municipio)
+  ) %>%
+  distinct(id_municipio, .keep_all = TRUE)
+
 homicidios_ne <- homicidios_raw %>%
-  select(-sigla_uf, -total, -x2012) %>%
-  pivot_longer(
-    cols = starts_with("x"),
-    names_to = "ano",
-    values_to = "mortes"
+  filter(ano %in% ANOS_ANALISE) %>%
+  select(id_municipio, municipio, ano, mortes) %>%
+  right_join(
+    municipios_ne %>% crossing(ano = ANOS_ANALISE),
+    by = c("id_municipio", "ano")
   ) %>%
+  group_by(id_municipio) %>%
+  mutate(municipio = first(na.omit(municipio))) %>%
+  ungroup() %>%
+  left_join(nomes_inep, by = "id_municipio") %>%
   mutate(
-    ano = as.integer(str_remove(ano, "x")),
-    id_municipio = as.character(cod_mun),
-    id_municipio = str_extract(id_municipio, "\\d+"),
-    id_municipio = str_pad(id_municipio, width = 6, side = "left", pad = "0"),
-    uf_codigo = substr(id_municipio, 1, 2),
-    mortes = as.numeric(mortes)
+    municipio = coalesce(municipio, municipio_inep),
+    mortes = coalesce(mortes, 0),
+    uf_codigo = substr(id_municipio, 1, 2)
   ) %>%
-  filter(ano >= 2013, ano <= 2023) %>%
   left_join(tabela_ufs, by = "uf_codigo") %>%
   select(
     id_municipio,
@@ -116,6 +256,11 @@ homicidios_ne <- homicidios_raw %>%
     mortes
   ) %>%
   arrange(id_municipio, ano)
+
+# Municípios completados com zero (ausentes no TabNet)
+homicidios_ne %>%
+  anti_join(homicidios_raw, by = "id_municipio") %>%
+  distinct(id_municipio, municipio, sigla_uf)
 
 
 # Check-up
@@ -138,7 +283,7 @@ homicidios_ne %>%
 # Salvar .CSV
 write_csv(
   homicidios_ne,
-  "02_dados_tratados/homicidios_ne_2013_2023_tratado.csv"
+  file.path(DIR_PROCESSADOS, "homicidios_ne_2013_2023_tratado.csv")
 )
 
 
@@ -149,7 +294,7 @@ ids_municipios_modelo <- homicidios_ne %>%
 
 write_csv(
   ids_municipios_modelo,
-  "02_dados_tratados/ids_municipios_modelo.csv"
+  file.path(DIR_PROCESSADOS, "00_ids_municipios_modelo.csv")
 )
 
 
@@ -162,7 +307,7 @@ pop_ibge_ne <- pop_ibge_raw %>%
     sigla_uf = as.character(sigla_uf),
     pop_estimada = as.numeric(pop_estimada)
   ) %>%
-  filter(ano >= 2013, ano <= 2023) %>%
+  filter(ano %in% ANOS_ANALISE) %>%
   semi_join(
     ids_municipios_modelo,
     by = "id_municipio"
@@ -195,7 +340,7 @@ pop_ibge_ne %>%
 # Salvar .CSV
 write_csv(
   pop_ibge_ne,
-  "02_dados_tratados/pop_ibge_ne_2013_2023_tratado.csv"
+  file.path(DIR_PROCESSADOS, "pop_ibge_ne_2013_2023_tratado.csv")
 )
 
 
@@ -209,7 +354,7 @@ pop_ms_ne <- pop_ms_raw %>%
     pop_total_ms = as.numeric(pop_total_ms),
     pop_15_24 = as.numeric(pop_15_24)
   ) %>%
-  filter(ano >= 2013, ano <= 2023) %>%
+  filter(ano %in% ANOS_ANALISE) %>%
   semi_join(
     ids_municipios_modelo,
     by = "id_municipio"
@@ -245,7 +390,7 @@ pop_ms_ne %>%
 # Salvar .CSV
 write_csv(
   pop_ms_ne,
-  "02_dados_tratados/pop_ms_idade_ne_2013_2023_tratado.csv"
+  file.path(DIR_PROCESSADOS, "pop_ms_idade_ne_2013_2023_tratado.csv")
 )
 
 
@@ -258,7 +403,7 @@ rais_ne <- rais_raw %>%
     sigla_uf = as.character(sigla_uf),
     emprego_formal = as.numeric(emprego_formal)
   ) %>%
-  filter(ano >= 2013, ano <= 2023) %>%
+  filter(ano %in% ANOS_ANALISE) %>%
   semi_join(
     ids_municipios_modelo,
     by = "id_municipio"
@@ -272,7 +417,7 @@ rais_ne <- rais_raw %>%
   ) %>%
   complete(
     nesting(id_municipio, id_municipio_7, sigla_uf),
-    ano = 2013:2023
+    ano = ANOS_ANALISE
   ) %>%
   # Tratamento de observação anômala do ano 2013 para o município Boa Nova/BA (id_municipio = 290370)
   mutate(
@@ -319,7 +464,7 @@ rais_ne %>%
 # Salvar .CSV
 write_csv(
   rais_ne,
-  "02_dados_tratados/rais_ne_2013_2023_tratado.csv"
+  file.path(DIR_PROCESSADOS, "rais_ne_2013_2023_tratado.csv")
 )
 
 
@@ -331,9 +476,10 @@ parse_num <- function(x) {
   x_chr <- str_replace_all(x_chr, "%", "")
   x_chr <- na_if(x_chr, "")
   x_chr <- na_if(x_chr, "-")
+  x_chr <- na_if(x_chr, "--")
   x_chr <- na_if(x_chr, "NA")
   
-  tem_virgula <- str_detect(x_chr, ",")
+  tem_virgula <- !is.na(x_chr) & str_detect(x_chr, ",")
   
   x_chr[tem_virgula] <- x_chr[tem_virgula] %>%
     str_replace_all("\\.", "") %>%
@@ -354,11 +500,11 @@ educacao_ne <- educacao_raw %>%
       str_pad(cod_limpo, width = 6, side = "left", pad = "0")
     ),
     
-    municipio = nome_do_municipio,
+    municipio = padronizar_nome(nome_do_municipio),
     reprv_tx_em = parse_num(total_reprovacao_no_ens_medio),
     aband_tx_em = parse_num(total_abandono_no_ens_medio)
   ) %>%
-  filter(ano >= 2013, ano <= 2023) %>%
+  filter(ano %in% ANOS_ANALISE) %>%
   semi_join(
     ids_municipios_modelo,
     by = "id_municipio"
@@ -398,7 +544,7 @@ educacao_ne %>%
 # Salvar .CSV
 write_csv(
   educacao_ne,
-  "02_dados_tratados/educacao_ne_2013_2023_tratado.csv"
+  file.path(DIR_PROCESSADOS, "educacao_ne_2013_2023_tratado.csv")
 )
 
 
@@ -408,7 +554,7 @@ deflator_ne <- deflator_raw %>%
     ano = as.integer(ano),
     fator_deflator = as.numeric(fator_deflator)
   ) %>%
-  filter(ano >= 2013, ano <= 2023)
+  filter(ano %in% ANOS_ANALISE)
 
 
 pib_ne <- pib_raw %>%
@@ -428,7 +574,7 @@ pib_ne <- pib_raw %>%
     id_municipio = substr(id_municipio_7, 1, 6),
     pib_nominal_mil_reais = as.numeric(pib_nominal_mil_reais)
   ) %>%
-  filter(ano >= 2013, ano <= 2023) %>%
+  filter(ano %in% ANOS_ANALISE) %>%
   semi_join(
     ids_municipios_modelo,
     by = "id_municipio"
@@ -490,7 +636,7 @@ pib_ne %>%
 # Salvar .CSV
 write_csv(
   pib_ne,
-  "02_dados_tratados/pib_ne_2013_2023_tratado.csv"
+  file.path(DIR_PROCESSADOS, "pib_ne_2013_2023_tratado.csv")
 )
 
 
@@ -512,7 +658,7 @@ cad_total_mensal_ne <- cad_total_raw %>%
       locale = locale(decimal_mark = ",", grouping_mark = ".")
     )
   ) %>%
-  filter(ano >= 2013, ano <= 2023) %>%
+  filter(ano %in% ANOS_ANALISE) %>%
   semi_join(
     ids_municipios_modelo,
     by = "id_municipio"
@@ -551,5 +697,5 @@ cad_total_ne %>%
 # Salvar .CSV
 write_csv(
   cad_total_ne,
-  "02_dados_tratados/cadunico_total_ne_2013_2023_tratado.csv"
+  file.path(DIR_PROCESSADOS, "cadunico_total_ne_2013_2023_tratado.csv")
 )
