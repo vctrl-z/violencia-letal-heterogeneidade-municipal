@@ -2,10 +2,10 @@
 
 **Uma análise dos fatores associados aos homicídios nos municípios do Nordeste brasileiro entre 2013 e 2023**
 
-Trabalho de Conclusão de Curso em Ciências Econômicas (UFRPE, 2026), aprovado em julho de 2026.
+Trabalho de Conclusão de Curso em Ciências Econômicas (UFRPE, 2026), aprovado com nota máxima em julho de 2026.
 Este repositório reúne todo o pipeline do estudo: a coleta dos dados, o tratamento, a montagem do painel, a estatística descritiva e a modelagem econométrica, todos em R.
 
-📄 [Monografia completa (PDF)](docs/Monografia%20-%20Luiz%20Victor%20Nunes.pdf)
+[Monografia completa (PDF)](docs/Monografia%20-%20Luiz%20Victor%20Nunes.pdf)
 
 ![Evolução da taxa média de homicídios por porte populacional](outputs/figures/grafico_1_evolucao_homicidios_porte.png)
 
