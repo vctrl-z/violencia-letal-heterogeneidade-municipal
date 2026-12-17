@@ -120,7 +120,7 @@ O período de análise é definido em um único lugar, no arquivo `scripts/00_co
 
 ---
 
-**Autor:** Luiz Victor Nunes da Silva
+**Autor:** Luiz Victor Nunes da Silva · [LinkedIn](https://www.linkedin.com/in/luizvictornunes/) · [GitHub](https://github.com/vctrl-z)\
 **Orientador:** Prof. Dr. Diego Firmino Costa da Silva (UFRPE)
 
 > SILVA, Luiz Victor Nunes da. *Violência letal e heterogeneidade municipal: uma análise dos fatores associados aos homicídios nos municípios do Nordeste brasileiro entre 2013 e 2023*. 2026. Trabalho de Conclusão de Curso (Bacharelado em Ciências Econômicas) – Universidade Federal Rural de Pernambuco, Recife, 2026.
